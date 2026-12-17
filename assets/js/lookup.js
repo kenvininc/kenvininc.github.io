@@ -41,9 +41,18 @@
       return doh(domain, t).then(function (r) { return [t, r]; }, function (e) { return [t, { error: e.message }]; });
     });
     jobs.push(doh('_dmarc.' + domain, 'TXT').then(function (r) { return ['DMARC', r]; }, function (e) { return ['DMARC', { error: e.message }]; }));
+    // DMARC policy is inherited from the organizational domain (approximated as the last 2 labels)
+    var labels = domain.split('.');
+    if (labels.length > 2) {
+      var org = labels.slice(-2).join('.');
+      jobs.push(doh('_dmarc.' + org, 'TXT').then(function (r) { r.from = org; return ['DMARC_ORG', r]; }, function () { return ['DMARC_ORG', null]; }));
+    }
     return Promise.all(jobs).then(function (rows) {
       var out = {};
       rows.forEach(function (r) { out[r[0]] = r[1]; });
+      var hasDmarc = function (x) { return x && x.answers && x.answers.some(function (a) { return /v=DMARC1/i.test(a.data); }); };
+      if (!hasDmarc(out.DMARC) && hasDmarc(out.DMARC_ORG)) { out.DMARC = out.DMARC_ORG; out.DMARC.inherited = true; }
+      delete out.DMARC_ORG;
       return out;
     });
   }
@@ -146,6 +155,13 @@
     });
   }
 
+  function issuerLabel(iss) {
+    if (!iss) return '—';
+    var cn = /CN=([^,]+)/.exec(iss.name || '');
+    var org = iss.friendly_name || ((/O=([^,]+)/.exec(iss.name || '') || [])[1]) || '';
+    return (org + (cn ? ' (' + cn[1] + ')' : '')).trim() || iss.name || '—';
+  }
+
   function ctCertSpotter(host) {
     var url = 'https://api.certspotter.com/v1/issuances?domain=' + encodeURIComponent(host) + '&expand=dns_names&expand=issuer';
     return U.fetchJSON(url, {}, 15000).then(function (rows) {
@@ -154,7 +170,7 @@
         return (r.dns_names || []).some(function (n) { return matchesHost(n, host); }) && Date.parse(r.not_after) > now;
       }).map(function (r) {
         return {
-          issuer: (r.issuer && (r.issuer.friendly_name || r.issuer.name)) || '—',
+          issuer: issuerLabel(r.issuer),
           notBefore: r.not_before,
           notAfter: r.not_after,
           names: r.dns_names || [],
@@ -166,7 +182,8 @@
   }
 
   function ct(host) {
-    return ctCrtSh(host).catch(function () { return ctCertSpotter(host); }).then(function (r) {
+    // Cert Spotter first: crt.sh is often overloaded (502/429).
+    return ctCertSpotter(host).catch(function () { return ctCrtSh(host); }).then(function (r) {
       r.certs.sort(function (a, b) { return Date.parse(b.notBefore) - Date.parse(a.notBefore); });
       return r;
     });
@@ -232,7 +249,7 @@
       var dmarc = DM.some(function (t) { return /v=DMARC1/i.test(t.data); });
       if (MX.length) {
         add(spf ? 'ok' : 'warn', 'Có bản ghi SPF', 8, spf ? '' : 'Có MX nhưng thiếu SPF');
-        add(dmarc ? 'ok' : 'warn', 'Có bản ghi DMARC', 8, dmarc ? '' : 'Có MX nhưng thiếu _dmarc');
+        add(dmarc ? 'ok' : 'warn', 'Có bản ghi DMARC', 8, dmarc ? (dns.DMARC.inherited ? 'Kế thừa từ ' + dns.DMARC.from : '') : 'Có MX nhưng thiếu _dmarc');
       } else {
         add(spf ? 'ok' : 'na', 'Có bản ghi SPF', 8, 'Domain không có MX');
         add(dmarc ? 'ok' : 'na', 'Có bản ghi DMARC', 8, 'Domain không có MX');

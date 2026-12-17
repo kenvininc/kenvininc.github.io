@@ -78,7 +78,7 @@
       '<section class="block"><div class="section-head"><div><h2>Công cụ hay dùng</h2><p>Chạy hoàn toàn trên trình duyệt, không gửi dữ liệu đi đâu.</p></div><a class="btn btn-sm" href="#/tools">Tất cả ' + window.Tools.list.length + ' công cụ</a></div>' +
       '<div class="tool-grid">' + pop.map(toolCard).join('') + '</div></section>' +
       '<section class="block faq"><h2>Câu hỏi thường gặp</h2>' +
-      faq('Dữ liệu tra cứu lấy từ đâu?', 'DNS qua DNS-over-HTTPS của Cloudflare (dự phòng Google). Thông tin đăng ký domain qua RDAP (rdap.org chuyển tiếp tới registry). Chứng chỉ SSL lấy từ Certificate Transparency log (crt.sh, dự phòng Cert Spotter). Vị trí IP và nhà mạng từ ipwho.is. Tất cả được gọi trực tiếp từ trình duyệt của bạn lúc bấm Phân tích.') +
+      faq('Dữ liệu tra cứu lấy từ đâu?', 'DNS qua DNS-over-HTTPS của Cloudflare (dự phòng Google). Thông tin đăng ký domain qua RDAP (rdap.org chuyển tiếp tới registry). Chứng chỉ SSL lấy từ Certificate Transparency log (Cert Spotter, dự phòng crt.sh). Vị trí IP và nhà mạng từ ipwho.is. Tất cả được gọi trực tiếp từ trình duyệt của bạn lúc bấm Phân tích.') +
       faq('Sao domain .vn không có thông tin WHOIS?', 'VNNIC chưa cung cấp RDAP công khai cho .vn, và WHOIS cổng 43 thì trình duyệt không gọi được. Với .vn, DNS, SSL và IP vẫn tra bình thường; phần đăng ký bạn xem trên trang WHOIS của VNNIC.') +
       faq('Thông tin SSL có phải cert đang chạy trên server không?', 'Không hẳn. Trình duyệt không cho JavaScript đọc chứng chỉ của trang khác, nên trang này hiển thị cert mới nhất còn hạn được ghi trong CT log cho đúng host đó, cộng với việc kiểm tra server có phản hồi qua HTTPS hay không. Thường khớp với cert đang dùng, nhưng có thể lệch nếu server chưa cài cert mới.') +
       faq('Điểm cấu hình được tính thế nào?', 'Là tổng của các mục kiểm tra kỹ thuật hiển thị ngay trong báo cáo (phân giải DNS, HTTPS, SSL còn hạn, domain còn hạn, số nameserver, SPF, DMARC, IPv6, CAA, DNSSEC). Mục nào không lấy được dữ liệu thì không tính vào điểm. Đây là điểm về cấu hình, không đánh giá độ uy tín hay giá trị của website.') +
@@ -161,7 +161,7 @@
       var rows = '';
       types.forEach(function (t) {
         var x = dns[t];
-        var label = t === 'DMARC' ? '_dmarc TXT' : t;
+        var label = t === 'DMARC' ? (x && x.inherited ? '_dmarc.' + esc(x.from) : '_dmarc TXT') : t;
         if (!x) return;
         if (x.error) { rows += '<tr><th>' + label + '</th><td class="err">lỗi truy vấn</td></tr>'; return; }
         var v = x.answers.map(function (a) { return esc(a.data); }).join('<br>');
@@ -192,7 +192,7 @@
       '<tr><th>Cert còn hạn trong log</th><td>' + r.ct.certs.length + (cert.link ? ' · <a href="' + esc(cert.link) + '" target="_blank" rel="noopener">xem trên crt.sh</a>' : '') + '</td></tr>' +
       '</table>' : '<p>Không tìm thấy chứng chỉ còn hạn cho đúng host <span class="mono">' + esc(r.domain) + '</span> trong CT log.</p>') +
       '<p class="note">Nguồn: ' + esc(r.ct.source) + '. Đây là cert ghi trong Certificate Transparency log, không phải đọc trực tiếp từ server.</p>'
-      : '<p class="muted">Không truy vấn được CT log' + (r.ctError ? ' (' + esc(r.ctError) + ')' : '') + '. crt.sh hay quá tải, thử lại sau ít phút.</p>';
+      : '<p class="muted">Không truy vấn được CT log' + (r.ctError ? ' (' + esc(r.ctError) + ')' : '') + '. Các dịch vụ CT log có giới hạn lượt gọi, thử lại sau ít phút.</p>';
 
     var ipHtml = ip ? '<table class="t">' +
       '<tr><th>IP</th><td>' + esc(ip.ip) + '</td></tr>' +
@@ -265,7 +265,7 @@
       '<h2>Nguồn dữ liệu</h2><ul>' +
       '<li><b>DNS</b>: DNS-over-HTTPS của <span class="mono">cloudflare-dns.com</span>, dự phòng <span class="mono">dns.google</span>.</li>' +
       '<li><b>Đăng ký domain</b>: RDAP qua <span class="mono">rdap.org</span> (chuyển tiếp tới RDAP server của registry). Một số đuôi, trong đó có .vn, chưa có RDAP công khai.</li>' +
-      '<li><b>SSL</b>: Certificate Transparency log qua <span class="mono">crt.sh</span>, dự phòng <span class="mono">api.certspotter.com</span>. Trạng thái HTTPS kiểm tra bằng một request từ chính trình duyệt của bạn.</li>' +
+      '<li><b>SSL</b>: Certificate Transparency log qua <span class="mono">api.certspotter.com</span>, dự phòng <span class="mono">crt.sh</span>. Trạng thái HTTPS kiểm tra bằng một request từ chính trình duyệt của bạn.</li>' +
       '<li><b>IP</b>: <span class="mono">ipwho.is</span> cho vị trí, ISP và ASN.</li></ul>' +
       '<h2>Giới hạn</h2><ul>' +
       '<li>Trình duyệt không đọc được chứng chỉ TLS hay header HTTP của domain khác, nên SSL dựa trên CT log.</li>' +
