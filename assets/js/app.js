@@ -327,7 +327,7 @@
     var d = qs.get('d') || qs.get('domain');
     var p = qs.get('p');
     if (d || p) {
-      history.replaceState(null, '', '/' + (d ? '#/domain/' + encodeURIComponent(d) : '#' + p));
+      history.replaceState(null, '', location.pathname + (d ? '#/domain/' + encodeURIComponent(d) : '#' + p));
     }
   })();
   route();
