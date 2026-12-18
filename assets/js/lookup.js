@@ -58,101 +58,163 @@
   }
 
   // ---------- RDAP (WHOIS) ----------
-  var RDAP_ACCEPT = { headers: { accept: 'application/rdap+json, application/json' } };
-  var BOOT_KEY = 'dl-rdap-boot', BOOT_TTL = 7 * 86400000;
+  // Same flow as whois.dailoc.dev/index.php:
+  //   IANA bootstrap (cached 24h) -> registry RDAP server directly -> local fallback table.
+  //   2xx = registered, 404 or "not found" body = not registered, anything else = unknown.
+  //   Domain results are cached for 15 minutes.
+  var IANA_BOOTSTRAP_URL = 'https://data.iana.org/rdap/dns.json';
+  var BOOT_KEY = 'dl-rdap-boot', BOOTSTRAP_CACHE_TTL = 86400000;   // 24h
+  var RESULT_PREFIX = 'dl-rdap:', RESULT_CACHE_TTL = 900000;        // 15 min
+  var HTTP_TIMEOUT = 12000;
+  var RDAP_HEADERS = { headers: { accept: 'application/rdap+json, application/json;q=0.9, */*;q=0.1' } };
 
-  // IANA RDAP bootstrap: TLD -> registry RDAP base URL. Cached in localStorage for 7 days.
-  function rdapBootstrap() {
+  var FALLBACK_RDAP = {
+    com: 'https://rdap.verisign.com/com/v1/',
+    net: 'https://rdap.verisign.com/net/v1/',
+    org: 'https://rdap.publicinterestregistry.org/rdap/',
+    info: 'https://rdap.identitydigital.services/rdap/',
+    biz: 'https://rdap.identitydigital.services/rdap/',
+    pro: 'https://rdap.identitydigital.services/rdap/',
+    io: 'https://rdap.nic.io/',
+    ai: 'https://rdap.nic.ai/'
+  };
+
+  function withSlash(u) { return u.replace(/\/+$/, '') + '/'; }
+
+  // { ok, http_code, effective_url, raw } ; network errors and timeouts reject
+  function rdapGet(url) {
+    return U.fetchTimeout(url, RDAP_HEADERS, HTTP_TIMEOUT).then(function (r) {
+      return r.text().then(function (body) {
+        var json = null;
+        try { json = JSON.parse(body); } catch (e) { /* not JSON */ }
+        var good = r.status >= 200 && r.status < 300 && json && typeof json === 'object';
+        return { ok: !!good, http_code: r.status, effective_url: r.url || url, raw: json || body };
+      });
+    });
+  }
+
+  function getIanaBootstrap() {
     var c = U.store.get(BOOT_KEY, null);
-    if (c && c.at && Date.now() - c.at < BOOT_TTL && c.map) return Promise.resolve(c.map);
-    return U.fetchJSON('https://data.iana.org/rdap/dns.json', {}, 10000).then(function (j) {
-      var map = {};
+    if (c && c.at && c.data && Date.now() - c.at < BOOTSTRAP_CACHE_TTL) return Promise.resolve({ ok: true, cached: true, data: c.data });
+    return U.fetchJSON(IANA_BOOTSTRAP_URL, {}, 20000).then(function (j) {
+      // store only tld -> first URL, the full file is ~70 KB
+      var data = {};
       (j.services || []).forEach(function (sv) {
-        var base = (sv[1] || []).filter(function (u) { return u.indexOf('https://') === 0; })[0] || sv[1][0];
-        sv[0].forEach(function (tld) { map[tld.toLowerCase()] = base; });
+        if (!Array.isArray(sv) || !Array.isArray(sv[0]) || !Array.isArray(sv[1])) return;
+        var urls = sv[1].filter(function (u) { return typeof u === 'string'; });
+        if (!urls[0]) return;
+        sv[0].forEach(function (t) { if (typeof t === 'string') data[t.toLowerCase()] = urls[0]; });
       });
-      U.store.set(BOOT_KEY, { at: Date.now(), map: map });
-      return map;
+      U.store.set(BOOT_KEY, { at: Date.now(), data: data });
+      return { ok: true, cached: false, data: data };
+    }, function (e) { return { ok: false, error: e.message || 'Không tải được IANA RDAP bootstrap' }; });
+  }
+
+  function rdapBaseUrlForTld(tld) {
+    tld = tld.toLowerCase();
+    return getIanaBootstrap().then(function (b) {
+      if (b.ok && b.data[tld]) return { ok: true, source: b.cached ? 'iana-bootstrap-cache' : 'iana-bootstrap-live', tld: tld, base_url: withSlash(b.data[tld]) };
+      if (FALLBACK_RDAP[tld]) return { ok: true, source: 'local-fallback', tld: tld, base_url: withSlash(FALLBACK_RDAP[tld]) };
+      return { ok: false, source: 'none', tld: tld, base_url: null, error: b.ok ? 'đuôi .' + tld + ' không có RDAP công khai' : b.error, noRdap: b.ok };
     });
   }
 
-  function rdapDirect(domain) {
-    return rdapBootstrap().then(function (map) {
-      var base = map[domain.split('.').pop()];
-      if (!base) { var e = new Error('đuôi .' + domain.split('.').pop() + ' không có RDAP công khai'); e.noRdap = true; throw e; }
-      if (base.slice(-1) !== '/') base += '/';
-      return U.fetchJSON(base + 'domain/' + encodeURIComponent(domain), RDAP_ACCEPT, 12000);
-    });
+  function isNotFound(res) {
+    if (res.http_code === 404) return true;
+    if (res.ok) return false;
+    var t = (typeof res.raw === 'string' ? res.raw : JSON.stringify(res.raw || '')).toLowerCase();
+    return /not found|object not found|domain not found|no entries found/.test(t);
   }
 
-  // rdap.org first; if it is slow or unreachable, ask the registry directly via the IANA bootstrap.
-  function rdapOnce(domain) {
-    return U.fetchJSON('https://rdap.org/domain/' + encodeURIComponent(domain), RDAP_ACCEPT, 10000).catch(function (e) {
-      if (e.status === 404) {
-        // rdap.org answers 404 both for unknown TLDs and unregistered names; the bootstrap tells them apart
-        return rdapDirect(domain);
-      }
-      return rdapDirect(domain).catch(function (e2) { throw e2.noRdap ? e2 : e; });
-    });
-  }
-
-  // Try the name as given, then strip labels (sub.example.co.uk -> example.co.uk -> co.uk is skipped by the 2-label floor).
-  function rdap(domain) {
-    var labels = domain.split('.');
-    var candidates = [];
-    for (var i = 0; i <= labels.length - 2 && candidates.length < 3; i++) candidates.push(labels.slice(i).join('.'));
-    var idx = 0, lastErr;
-    function next() {
-      if (idx >= candidates.length) return Promise.reject(lastErr || new Error('Không có dữ liệu RDAP'));
-      var c = candidates[idx++];
-      return rdapOnce(c).then(function (j) { return parseRdap(j, c); }, function (e) {
-        lastErr = e;
-        if (e.noRdap) throw e;
-        if (e.status === 404) return next();
-        throw e;
-      });
+  // Candidates: name as typed, then parent names (gist.github.com -> github.com), min 2 labels.
+  function rdap(domain, opts) {
+    opts = opts || {};
+    var key = RESULT_PREFIX + domain;
+    if (!opts.force) {
+      var c = U.store.get(key, null);
+      if (c && c.at && Date.now() - c.at < RESULT_CACHE_TTL && c.data) { c.data.cached = true; return Promise.resolve(c.data); }
     }
-    return next();
+    var tld = domain.split('.').pop();
+    var labels = domain.split('.'), candidates = [];
+    for (var i = 0; i <= labels.length - 2 && candidates.length < 3; i++) candidates.push(labels.slice(i).join('.'));
+
+    return rdapBaseUrlForTld(tld).then(function (base) {
+      if (!base.ok) { var e = new Error(base.error); e.noRdap = !!base.noRdap; throw e; }
+      var idx = 0;
+      function next() {
+        var name = candidates[idx++];
+        var url = base.base_url + 'domain/' + encodeURIComponent(name);
+        return rdapGet(url).then(function (res) {
+          var meta = { queried: name, http_code: res.http_code, rdap_base_url: base.base_url, source_url: url, effective_url: res.effective_url, bootstrap_source: base.source, generated_at: new Date().toISOString(), cached: false };
+          if (res.ok) return Object.assign(meta, { registered: true }, parseRdap(res.raw, name), { raw: res.raw });
+          if (isNotFound(res)) {
+            if (idx < candidates.length) return next();
+            return Object.assign(meta, { registered: false, ldhName: name, raw: res.raw });
+          }
+          var err = new Error('RDAP server trả HTTP ' + res.http_code); err.status = res.http_code; throw err;
+        });
+      }
+      return next();
+    }).then(function (data) {
+      U.store.set(key, { at: Date.now(), data: data });
+      return data;
+    });
   }
 
-  function vcardName(ent) {
+  function vcardValue(ent, field) {
     var v = ent && ent.vcardArray && ent.vcardArray[1];
-    if (!v) return null;
-    for (var i = 0; i < v.length; i++) if (v[i][0] === 'fn' && v[i][3]) return v[i][3];
-    for (var k = 0; k < v.length; k++) if (v[k][0] === 'org' && v[k][3]) return [].concat(v[k][3]).join(' ');
+    if (!Array.isArray(v)) return null;
+    for (var i = 0; i < v.length; i++) {
+      if (Array.isArray(v[i]) && v[i][0] === field && v[i][3] != null) {
+        if (typeof v[i][3] === 'string') return v[i][3];
+        if (Array.isArray(v[i][3])) return v[i][3].filter(function (x) { return typeof x === 'string' && x; }).join(', ');
+      }
+    }
     return null;
   }
 
+  // Top-level entity first (as in index.php), then nested ones (registrant is often nested on some registries)
   function findEntity(entities, role) {
     var stack = (entities || []).slice();
     while (stack.length) {
       var e = stack.shift();
-      if ((e.roles || []).indexOf(role) !== -1) return e;
-      if (e.entities) stack = stack.concat(e.entities);
+      if (e && (e.roles || []).indexOf(role) !== -1) return e;
+      if (e && e.entities) stack = stack.concat(e.entities);
     }
     return null;
   }
 
+  function publicId(ent, type) {
+    var ids = (ent && ent.publicIds) || [];
+    for (var i = 0; i < ids.length; i++) if (String(ids[i].type || '').toLowerCase() === type.toLowerCase()) return String(ids[i].identifier);
+    return null;
+  }
+
+  function eventDate(j, action) {
+    var evs = j.events || [];
+    for (var i = 0; i < evs.length; i++) if (String(evs[i].eventAction || '').toLowerCase() === action && evs[i].eventDate) return evs[i].eventDate;
+    return null;
+  }
+
   function parseRdap(j, queried) {
-    var ev = {};
-    (j.events || []).forEach(function (e) { ev[e.eventAction] = e.eventDate; });
     var registrar = findEntity(j.entities, 'registrar');
     var registrant = findEntity(j.entities, 'registrant');
-    var ianaId = null;
-    if (registrar && registrar.publicIds) registrar.publicIds.forEach(function (p) { if (/iana/i.test(p.type)) ianaId = p.identifier; });
     return {
-      queried: queried,
-      ldhName: (j.ldhName || queried).toLowerCase(),
-      created: ev.registration || null,
-      expires: ev.expiration || null,
-      updated: ev['last changed'] || ev['last update of RDAP database'] || null,
-      registrar: vcardName(registrar),
-      registrarIana: ianaId,
-      registrant: vcardName(registrant),
-      status: j.status || [],
-      nameservers: (j.nameservers || []).map(function (n) { return (n.ldhName || '').toLowerCase(); }).filter(Boolean),
-      dnssec: j.secureDNS ? !!j.secureDNS.delegationSigned : null,
-      port43: j.port43 || null
+      ldhName: String(j.ldhName || j.unicodeName || queried).toLowerCase(),
+      handle: j.handle || null,
+      registrar: registrar ? (vcardValue(registrar, 'fn') || registrar.handle || null) : null,
+      registrarHandle: registrar ? registrar.handle || null : null,
+      registrarIana: registrar ? publicId(registrar, 'IANA Registrar ID') : null,
+      registrarEmail: registrar ? vcardValue(registrar, 'email') : null,
+      registrarPhone: registrar ? vcardValue(registrar, 'tel') : null,
+      registrant: registrant ? (vcardValue(registrant, 'fn') || vcardValue(registrant, 'org')) : null,
+      created: eventDate(j, 'registration'),
+      expires: eventDate(j, 'expiration'),
+      updated: eventDate(j, 'last changed'),
+      rdapDbUpdated: eventDate(j, 'last update of rdap database'),
+      status: (j.status || []).filter(function (x) { return typeof x === 'string'; }),
+      nameservers: (j.nameservers || []).map(function (n) { return String(n.ldhName || n.unicodeName || '').toLowerCase(); }).filter(Boolean),
+      dnssec: j.secureDNS ? !!j.secureDNS.delegationSigned : null
     };
   }
 
@@ -275,7 +337,9 @@
       }
     } else add('na', 'Có chứng chỉ SSL còn hạn (CT log)', 15, r.ctError || '');
 
-    if (r.rdap && r.rdap.expires) {
+    if (r.rdap && r.rdap.registered === false) {
+      add('bad', 'Domain còn hạn trên 30 ngày', 10, 'Registry báo domain chưa đăng ký');
+    } else if (r.rdap && r.rdap.expires) {
       var d = U.daysBetween(new Date(), new Date(r.rdap.expires));
       add(d > 30 ? 'ok' : (d > 0 ? 'warn' : 'bad'), 'Domain còn hạn trên 30 ngày', 10, d > 0 ? 'Còn ' + d + ' ngày' : 'Đã hết hạn');
     } else add('na', 'Domain còn hạn trên 30 ngày', 10, 'Không có dữ liệu RDAP');
@@ -310,7 +374,7 @@
 
   // ---------- orchestrator ----------
   // onStep(key, state) where state in 'run' | 'done' | 'fail'
-  function analyze(domain, onStep) {
+  function analyze(domain, onStep, opts) {
     var step = onStep || function () {};
     var result = { domain: domain, at: new Date().toISOString() };
 
@@ -318,7 +382,7 @@
     var pDns = dnsAll(domain).then(function (d) { result.dns = d; step('dns', d.A && !d.A.error ? 'done' : 'fail'); }, function (e) { result.dnsError = e.message; step('dns', 'fail'); });
 
     step('rdap', 'run');
-    var pRdap = rdap(domain).then(function (d) { result.rdap = d; step('rdap', 'done'); }, function (e) { result.rdapError = e.message; step('rdap', 'fail'); });
+    var pRdap = rdap(domain, opts).then(function (d) { result.rdap = d; step('rdap', 'done'); }, function (e) { result.rdapError = e.message; step('rdap', 'fail'); });
 
     step('ssl', 'run');
     var pHttps = httpsReach(domain).then(function (h) { result.https = h; });

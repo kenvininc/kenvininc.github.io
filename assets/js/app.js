@@ -78,7 +78,7 @@
       '<section class="block"><div class="section-head"><div><h2>Công cụ hay dùng</h2><p>Chạy hoàn toàn trên trình duyệt, không gửi dữ liệu đi đâu.</p></div><a class="btn btn-sm" href="#/tools">Tất cả ' + window.Tools.list.length + ' công cụ</a></div>' +
       '<div class="tool-grid">' + pop.map(toolCard).join('') + '</div></section>' +
       '<section class="block faq"><h2>Câu hỏi thường gặp</h2>' +
-      faq('Dữ liệu tra cứu lấy từ đâu?', 'DNS qua DNS-over-HTTPS của Cloudflare (dự phòng Google). Thông tin đăng ký domain qua RDAP (rdap.org chuyển tiếp tới registry). Chứng chỉ SSL lấy từ Certificate Transparency log (Cert Spotter, dự phòng crt.sh). Vị trí IP và nhà mạng từ ipwho.is. Tất cả được gọi trực tiếp từ trình duyệt của bạn lúc bấm Phân tích.') +
+      faq('Dữ liệu tra cứu lấy từ đâu?', 'DNS qua DNS-over-HTTPS của Cloudflare (dự phòng Google). Thông tin đăng ký domain qua RDAP, hỏi thẳng server của registry theo danh sách IANA (data.iana.org). Chứng chỉ SSL lấy từ Certificate Transparency log (Cert Spotter, dự phòng crt.sh). Vị trí IP và nhà mạng từ ipwho.is. Tất cả được gọi trực tiếp từ trình duyệt của bạn lúc bấm Phân tích.') +
       faq('Sao domain .vn không có thông tin WHOIS?', 'VNNIC chưa cung cấp RDAP công khai cho .vn, và WHOIS cổng 43 thì trình duyệt không gọi được. Với .vn, DNS, SSL và IP vẫn tra bình thường; phần đăng ký bạn xem trên trang WHOIS của VNNIC.') +
       faq('Thông tin SSL có phải cert đang chạy trên server không?', 'Không hẳn. Trình duyệt không cho JavaScript đọc chứng chỉ của trang khác, nên trang này hiển thị cert mới nhất còn hạn được ghi trong CT log cho đúng host đó, cộng với việc kiểm tra server có phản hồi qua HTTPS hay không. Thường khớp với cert đang dùng, nhưng có thể lệch nếu server chưa cài cert mới.') +
       faq('Điểm cấu hình được tính thế nào?', 'Là tổng của các mục kiểm tra kỹ thuật hiển thị ngay trong báo cáo (phân giải DNS, HTTPS, SSL còn hạn, domain còn hạn, số nameserver, SPF, DMARC, IPv6, CAA, DNSSEC). Mục nào không lấy được dữ liệu thì không tính vào điểm. Đây là điểm về cấu hình, không đánh giá độ uy tín hay giá trị của website.') +
@@ -97,7 +97,7 @@
 
   // ---------- domain report ----------
   var runId = 0;
-  function pageDomain(domain) {
+  function pageDomain(domain, force) {
     var d = window.Lookup.normalize(domain);
     if (!d) { pageHome(); return; }
     document.title = d + ' — báo cáo domain | dailoc.dev';
@@ -117,7 +117,7 @@
       var li = $('#step-' + k); if (!li) return;
       li.className = s === 'done' ? 'done' : s === 'fail' ? 'fail' : '';
       $('.ic', li).outerHTML = s === 'run' ? '<span class="spinner ic"></span>' : '<span class="dot ic ' + (s === 'done' ? 'ok' : 'bad') + '">' + (s === 'done' ? '✓' : '×') + '</span>';
-    }).then(function (r) {
+    }, { force: !!force }).then(function (r) {
       if (my !== runId) return;
       pushHistory(d);
       renderReport(r);
@@ -146,7 +146,9 @@
       : 'Không lấy được RDAP (' + esc(r.rdapError) + '). Bấm Chạy lại để thử lần nữa.';
 
     var kvs =
-      kv('Tuổi domain', rd && rd.created ? esc(U.humanAge(rd.created)) : na, rd && rd.created ? 'Đăng ký ' + U.fmtDate(rd.created) : (r.rdapError ? 'Không có RDAP' : '')) +
+      (rd && rd.registered === false
+        ? kv('Tuổi domain', '<span class="tag ok">Chưa đăng ký</span>', 'Registry trả HTTP ' + esc(rd.http_code))
+        : kv('Tuổi domain', rd && rd.created ? esc(U.humanAge(rd.created)) : na, rd && rd.created ? 'Đăng ký ' + U.fmtDate(rd.created) : (r.rdapError ? 'Không có RDAP' : ''))) +
       kv('Hết hạn', rd && rd.expires ? U.fmtDate(rd.expires) : na, expDays != null ? (expDays > 0 ? 'Còn ' + expDays + ' ngày' : 'Đã quá hạn') : '') +
       kv('Nhà đăng ký', rd && rd.registrar ? esc(rd.registrar) : na, rd && rd.registrarIana ? 'IANA ID ' + esc(rd.registrarIana) : '') +
       kv('SSL (CT log)', cert ? esc(cert.issuer.split(' (')[0]) : (r.ct ? '<span class="err">Không thấy cert còn hạn</span>' : na), certDays != null ? 'Còn ' + certDays + ' ngày · hết ' + U.fmtDate(cert.notAfter) : '') +
@@ -171,19 +173,29 @@
       return '<table class="t">' + rows + '</table>';
     }
 
-    var whoisHtml = rd ? '<table class="t">' +
-      '<tr><th>Domain</th><td>' + esc(rd.ldhName) + '</td></tr>' +
-      '<tr><th>Nhà đăng ký</th><td>' + (rd.registrar ? esc(rd.registrar) : '—') + '</td></tr>' +
-      (rd.registrant ? '<tr><th>Chủ thể</th><td>' + esc(rd.registrant) + '</td></tr>' : '') +
-      '<tr><th>Ngày đăng ký</th><td>' + U.fmtDate(rd.created) + '</td></tr>' +
-      '<tr><th>Ngày hết hạn</th><td>' + U.fmtDate(rd.expires) + '</td></tr>' +
-      '<tr><th>Cập nhật</th><td>' + U.fmtDate(rd.updated) + '</td></tr>' +
-      '<tr><th>Trạng thái</th><td>' + (rd.status.map(function (s) { return '<span class="tag">' + esc(s) + '</span>'; }).join('') || '—') + '</td></tr>' +
-      '<tr><th>Nameserver</th><td>' + (rd.nameservers.map(esc).join('<br>') || '—') + '</td></tr>' +
-      '<tr><th>DNSSEC</th><td>' + (rd.dnssec == null ? '—' : rd.dnssec ? 'signedDelegation' : 'unsigned') + '</td></tr>' +
+    function row(k, v) { return v ? '<tr><th>' + k + '</th><td>' + v + '</td></tr>' : ''; }
+    var rdapSrc = rd ? '<p class="note">' + (rd.cached ? 'Cache local (15 phút)' : 'RDAP live') + ' · nguồn: ' + esc(rd.bootstrap_source) +
+      ' · <a href="' + esc(rd.source_url) + '" target="_blank" rel="noopener">' + esc(rd.rdap_base_url) + '</a></p>' +
+      '<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">Raw RDAP JSON</summary><pre class="out" style="max-height:320px;overflow:auto">' +
+      esc(typeof rd.raw === 'string' ? rd.raw : JSON.stringify(rd.raw, null, 2)) + '</pre></details>' : '';
+    var whoisHtml = !rd ? '<p class="muted">' + (rdapNote || 'Không có dữ liệu.') + '</p>'
+      : rd.registered === false ? '<p>Registry báo <span class="mono">' + esc(rd.ldhName) + '</span> <b>chưa đăng ký</b> (HTTP ' + esc(rd.http_code) + ').</p>' + rdapSrc
+      : '<table class="t">' +
+      row('Domain', esc(rd.ldhName)) +
+      row('Handle', rd.handle ? esc(rd.handle) : '') +
+      row('Nhà đăng ký', rd.registrar ? esc(rd.registrar) + (rd.registrarIana ? ' <span class="muted">(IANA ' + esc(rd.registrarIana) + ')</span>' : '') : '—') +
+      row('Email registrar', rd.registrarEmail ? esc(rd.registrarEmail) : '') +
+      row('Phone registrar', rd.registrarPhone ? esc(rd.registrarPhone) : '') +
+      row('Chủ thể', rd.registrant ? esc(rd.registrant) : '') +
+      row('Ngày đăng ký', U.fmtDate(rd.created)) +
+      row('Ngày hết hạn', U.fmtDate(rd.expires)) +
+      row('Cập nhật', U.fmtDate(rd.updated)) +
+      row('RDAP DB cập nhật', rd.rdapDbUpdated ? U.fmtDate(rd.rdapDbUpdated) : '') +
+      row('Trạng thái', rd.status.map(function (s) { return '<span class="tag">' + esc(s) + '</span>'; }).join('') || '—') +
+      row('Nameserver', rd.nameservers.map(esc).join('<br>') || '—') +
+      row('DNSSEC', rd.dnssec == null ? '—' : rd.dnssec ? 'signedDelegation' : 'unsigned') +
       '</table>' + (rd.queried !== r.domain ? '<p class="note">RDAP tra theo domain gốc ' + esc(rd.queried) + '.</p>' : '') +
-      (!rd.registrant ? '<p class="note">Thông tin chủ thể thường bị ẩn (GDPR / privacy) trong RDAP.</p>' : '')
-      : '<p class="muted">' + (rdapNote || 'Không có dữ liệu.') + '</p>';
+      (!rd.registrant ? '<p class="note">Thông tin chủ thể thường bị ẩn (GDPR / privacy) trong RDAP.</p>' : '') + rdapSrc;
 
     var sslHtml = r.ct ? (cert ? '<table class="t">' +
       '<tr><th>Tổ chức cấp</th><td>' + esc(cert.issuer) + '</td></tr>' +
@@ -222,7 +234,7 @@
 
     requestAnimationFrame(function () { var b = $('.score-bar span'); if (b) b.style.width = b.getAttribute('data-w') + '%'; });
     $('#copy-link').onclick = function () { U.copy(location.href, this); };
-    $('#rerun').onclick = function () { pageDomain(r.domain); };
+    $('#rerun').onclick = function () { pageDomain(r.domain, true); };
   }
 
   // ---------- tools ----------
@@ -265,7 +277,7 @@
       '<p>dailoc.dev là trang tra cứu domain và bộ công cụ nhỏ cho dân IT, chạy hoàn toàn dạng static. Không có tài khoản, không quảng cáo, không lưu dữ liệu tra cứu trên server.</p>' +
       '<h2>Nguồn dữ liệu</h2><ul>' +
       '<li><b>DNS</b>: DNS-over-HTTPS của <span class="mono">cloudflare-dns.com</span>, dự phòng <span class="mono">dns.google</span>.</li>' +
-      '<li><b>Đăng ký domain</b>: RDAP qua <span class="mono">rdap.org</span> (chuyển tiếp tới RDAP server của registry). Một số đuôi, trong đó có .vn, chưa có RDAP công khai.</li>' +
+      '<li><b>Đăng ký domain</b>: RDAP hỏi thẳng server của registry, địa chỉ lấy từ IANA bootstrap (<span class="mono">data.iana.org</span>, cache 24h), dự phòng bằng bảng có sẵn cho .com/.net/.org/.info/.biz/.pro/.io/.ai. Kết quả cache 15 phút trong trình duyệt. Một số đuôi, trong đó có .vn, chưa có RDAP công khai.</li>' +
       '<li><b>SSL</b>: Certificate Transparency log qua <span class="mono">api.certspotter.com</span>, dự phòng <span class="mono">crt.sh</span>. Trạng thái HTTPS kiểm tra bằng một request từ chính trình duyệt của bạn.</li>' +
       '<li><b>IP</b>: <span class="mono">ipwho.is</span> cho vị trí, ISP và ASN.</li></ul>' +
       '<h2>Giới hạn</h2><ul>' +
