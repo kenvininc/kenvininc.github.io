@@ -140,16 +140,17 @@
     var certDays = cert ? U.daysBetween(new Date(), new Date(cert.notAfter)) : null;
     var tld = r.domain.split('.').pop();
 
-    var rdapNote = r.rdapError ? (tld === 'vn'
+    var rdapNote = !r.rdapError ? '' : tld === 'vn'
       ? 'Đuôi .vn không có RDAP công khai. Xem thông tin đăng ký tại <a href="https://vnnic.vn" target="_blank" rel="noopener">vnnic.vn</a>.'
-      : 'Không lấy được RDAP (' + esc(r.rdapError) + ').') : '';
+      : /không có RDAP/.test(r.rdapError) ? 'Đuôi .' + esc(tld) + ' chưa có RDAP công khai.'
+      : 'Không lấy được RDAP (' + esc(r.rdapError) + '). Bấm Chạy lại để thử lần nữa.';
 
     var kvs =
       kv('Tuổi domain', rd && rd.created ? esc(U.humanAge(rd.created)) : na, rd && rd.created ? 'Đăng ký ' + U.fmtDate(rd.created) : (r.rdapError ? 'Không có RDAP' : '')) +
       kv('Hết hạn', rd && rd.expires ? U.fmtDate(rd.expires) : na, expDays != null ? (expDays > 0 ? 'Còn ' + expDays + ' ngày' : 'Đã quá hạn') : '') +
       kv('Nhà đăng ký', rd && rd.registrar ? esc(rd.registrar) : na, rd && rd.registrarIana ? 'IANA ID ' + esc(rd.registrarIana) : '') +
       kv('SSL (CT log)', cert ? esc(cert.issuer.split(' (')[0]) : (r.ct ? '<span class="err">Không thấy cert còn hạn</span>' : na), certDays != null ? 'Còn ' + certDays + ' ngày · hết ' + U.fmtDate(cert.notAfter) : '') +
-      kv('HTTPS', r.https ? (r.https.ok ? '<span class="tag ok">Phản hồi</span>' : '<span class="tag bad">Không phản hồi</span>') : na, r.https && r.https.ok ? r.https.ms + ' ms (từ trình duyệt bạn)' : (r.https ? esc(r.https.error) : '')) +
+      kv('HTTPS', r.https ? (r.https.ok ? '<span class="tag ok">Phản hồi</span>' : '<span class="tag warn">Không kết nối được</span>') : na, r.https && r.https.ok ? r.https.ms + ' ms (từ trình duyệt bạn)' : (r.https ? esc(r.https.error) : '')) +
       kv('Server / IP', ip ? esc(ip.ip) : (A[0] ? esc(A[0].data) : na), ip ? esc([ip.flag, ip.city, ip.country].filter(Boolean).join(' ')) + (ip.org || ip.isp ? ' · ' + esc(ip.org || ip.isp) : '') + (ip.asn ? ' · AS' + esc(ip.asn) : '') : (r.ipError ? esc(r.ipError) : ''));
 
     var mark = { ok: '✓', warn: '!', bad: '×', na: '–' };

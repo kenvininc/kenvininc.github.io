@@ -14,10 +14,15 @@
 
   U.fetchTimeout = function (url, opts, ms) {
     opts = opts || {};
-    var ctrl = new AbortController();
-    var t = setTimeout(function () { ctrl.abort(); }, ms || 12000);
+    ms = ms || 12000;
+    var ctrl = new AbortController(), timedOut = false;
+    var t = setTimeout(function () { timedOut = true; ctrl.abort(); }, ms);
     opts.signal = ctrl.signal;
-    return fetch(url, opts).finally(function () { clearTimeout(t); });
+    return fetch(url, opts).catch(function (e) {
+      if (timedOut) { var te = new Error('quá thời gian chờ ' + Math.round(ms / 1000) + 's'); te.name = 'TimeoutError'; throw te; }
+      if (e && e.name === 'TypeError') { var ne = new Error('không kết nối được (mạng, firewall hoặc extension chặn)'); ne.name = 'TypeError'; throw ne; }
+      throw e;
+    }).finally(function () { clearTimeout(t); });
   };
 
   U.fetchJSON = function (url, opts, ms) {

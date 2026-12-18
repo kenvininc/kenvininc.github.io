@@ -58,8 +58,42 @@
   }
 
   // ---------- RDAP (WHOIS) ----------
+  var RDAP_ACCEPT = { headers: { accept: 'application/rdap+json, application/json' } };
+  var BOOT_KEY = 'dl-rdap-boot', BOOT_TTL = 7 * 86400000;
+
+  // IANA RDAP bootstrap: TLD -> registry RDAP base URL. Cached in localStorage for 7 days.
+  function rdapBootstrap() {
+    var c = U.store.get(BOOT_KEY, null);
+    if (c && c.at && Date.now() - c.at < BOOT_TTL && c.map) return Promise.resolve(c.map);
+    return U.fetchJSON('https://data.iana.org/rdap/dns.json', {}, 10000).then(function (j) {
+      var map = {};
+      (j.services || []).forEach(function (sv) {
+        var base = (sv[1] || []).filter(function (u) { return u.indexOf('https://') === 0; })[0] || sv[1][0];
+        sv[0].forEach(function (tld) { map[tld.toLowerCase()] = base; });
+      });
+      U.store.set(BOOT_KEY, { at: Date.now(), map: map });
+      return map;
+    });
+  }
+
+  function rdapDirect(domain) {
+    return rdapBootstrap().then(function (map) {
+      var base = map[domain.split('.').pop()];
+      if (!base) { var e = new Error('đuôi .' + domain.split('.').pop() + ' không có RDAP công khai'); e.noRdap = true; throw e; }
+      if (base.slice(-1) !== '/') base += '/';
+      return U.fetchJSON(base + 'domain/' + encodeURIComponent(domain), RDAP_ACCEPT, 12000);
+    });
+  }
+
+  // rdap.org first; if it is slow or unreachable, ask the registry directly via the IANA bootstrap.
   function rdapOnce(domain) {
-    return U.fetchJSON('https://rdap.org/domain/' + encodeURIComponent(domain), { headers: { accept: 'application/rdap+json, application/json' } }, 12000);
+    return U.fetchJSON('https://rdap.org/domain/' + encodeURIComponent(domain), RDAP_ACCEPT, 10000).catch(function (e) {
+      if (e.status === 404) {
+        // rdap.org answers 404 both for unknown TLDs and unregistered names; the bootstrap tells them apart
+        return rdapDirect(domain);
+      }
+      return rdapDirect(domain).catch(function (e2) { throw e2.noRdap ? e2 : e; });
+    });
   }
 
   // Try the name as given, then strip labels (sub.example.co.uk -> example.co.uk -> co.uk is skipped by the 2-label floor).
@@ -73,7 +107,8 @@
       var c = candidates[idx++];
       return rdapOnce(c).then(function (j) { return parseRdap(j, c); }, function (e) {
         lastErr = e;
-        if (e.status === 404 || e.name === 'TypeError') return next();
+        if (e.noRdap) throw e;
+        if (e.status === 404) return next();
         throw e;
       });
     }
@@ -207,7 +242,7 @@
     var t0 = performance.now();
     return U.fetchTimeout('https://' + host + '/', { mode: 'no-cors', cache: 'no-store', redirect: 'follow' }, 10000)
       .then(function () { return { ok: true, ms: Math.round(performance.now() - t0) }; },
-        function (e) { return { ok: false, error: e.name === 'AbortError' ? 'timeout' : 'không kết nối được' }; });
+        function (e) { return { ok: false, error: e.name === 'TimeoutError' ? 'quá thời gian chờ' : 'không kết nối được' }; });
   }
 
   // ---------- scoring ----------
@@ -226,7 +261,9 @@
     if (dnsFailed) add('na', 'Phân giải DNS', 15, 'Không truy vấn được DoH');
     else add(A.length || AAAA.length ? 'ok' : 'bad', 'Domain phân giải ra IP', 15, A.length || AAAA.length ? (A.length + ' A, ' + AAAA.length + ' AAAA') : 'Không có bản ghi A/AAAA');
 
-    if (r.https) add(r.https.ok ? 'ok' : 'bad', 'Website phản hồi qua HTTPS', 15, r.https.ok ? r.https.ms + ' ms' : r.https.error);
+    // A failed check from the visitor's browser can be the site or the visitor's own network/extensions,
+    // so it is a warning, not a hard fail.
+    if (r.https) add(r.https.ok ? 'ok' : 'warn', 'Website phản hồi qua HTTPS', 15, r.https.ok ? r.https.ms + ' ms' : 'Trình duyệt của bạn ' + r.https.error + '. Có thể site lỗi, hoặc mạng/firewall/extension phía bạn chặn.');
     else add('na', 'Website phản hồi qua HTTPS', 15);
 
     if (r.ct && r.ct.certs) {
